@@ -22,7 +22,7 @@ public record class CalibreBook
         // authors
         var authors = element.GetProperty("authors").GetString()
             ?? throw new ArgumentException("Failed to get authors", nameof(element));
-        this.Authors = authors.Split('&').Select(author => author.Trim()).ToArray();
+        this.Authors = [.. authors.Split('&').Select(author => author.Trim())];
         var sanitizedAuthor = Sanitise(this.Authors[0]);
 
         // name
@@ -111,7 +111,7 @@ public record class CalibreBook
     /// <returns>The file info for the book.</returns>
     public string GetFullPath(string path, string extension)
     {
-        return System.IO.Path.Combine(GetEnumerable(path).Concat(GetPathsSegments(this.Path)).Concat(GetEnumerable(this.Name + extension)).ToArray());
+        return System.IO.Path.Combine([.. GetEnumerable(path), .. GetPathsSegments(this.Path), .. GetEnumerable(this.Name + extension)]);
 
         static IEnumerable<string> GetEnumerable(string value)
         {

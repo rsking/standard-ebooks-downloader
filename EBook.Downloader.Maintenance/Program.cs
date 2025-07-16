@@ -36,7 +36,7 @@ var configuration = new CliConfiguration(rootCommand)
     .UseHost(Host.CreateDefaultBuilder, builder => builder.ConfigureServices(services => services.Configure<InvocationLifetimeOptions>(options => options.SuppressStatusMessages = true)));
 
 return await configuration
-    .InvokeAsync(args.Select(Environment.ExpandEnvironmentVariables).ToArray())
+    .InvokeAsync([.. args.Select(Environment.ExpandEnvironmentVariables)])
     .ConfigureAwait(false);
 
 static async Task Tags(

@@ -183,6 +183,8 @@ public class CalibreLibrary : IDisposable
             var fullPath = book.GetFullPath(this.Path, info.Path.Extension);
             if (File.Exists(fullPath))
             {
+                var attributes = File.GetAttributes(fullPath);
+
                 // see if this has changed at all
                 if (!CheckFiles(info.Path, fullPath, this.logger))
                 {
@@ -203,6 +205,11 @@ public class CalibreLibrary : IDisposable
                 }
 
                 await UpdateMetadata(book).ConfigureAwait(false);
+
+                if (File.GetAttributes(fullPath) != attributes)
+                {
+                    File.SetAttributes(fullPath, attributes);
+                }
 
                 return true;
             }
@@ -328,7 +335,7 @@ public class CalibreLibrary : IDisposable
                 .Where(collection => collection.Type == EpubCollectionType.Set)
                 .Select(collection => collection.Name);
 
-            var (currentTitle, currentSubtitle, currentLongDescription, currentSeriesName, currentSeriesIndex, currentSets, currentTags, currentDate) = await GetCurrentAsync(book.Id, cancellationToken).ConfigureAwait(false);
+            var (currentTitle, currentSubtitle, currentLongDescription, currentSeriesName, currentSeriesIndex, currentSets, currentTags, currentDate) = await this.GetCurrentAsync(book.Id, cancellationToken).ConfigureAwait(false);
 
             var longDescription = epub.LongDescription;
             var seriesName = series?.Name;
@@ -336,6 +343,7 @@ public class CalibreLibrary : IDisposable
 
             var fields = UpdateTitle(epub.Title, currentTitle)
                 .Concat(UpdateSubtitle(epub.Subtitle, currentSubtitle))
+                .Concat(UpdateIdentifiers(epub.Identifiers, book.Identifiers))
                 .Concat(UpdateDescription(longDescription, currentLongDescription))
                 .Concat(UpdateSeries(seriesName, seriesIndex, currentSeriesName, currentSeriesIndex))
                 .Concat(UpdateSets(sets, currentSets))
@@ -350,115 +358,6 @@ public class CalibreLibrary : IDisposable
             // refresh the book with the last data
             await this.UpdateLastModifiedAsync(book, epub.Path.LastWriteTimeUtc, maxTimeOffset, cancellationToken).ConfigureAwait(false);
 
-            async Task<(string Title, string? Subtitle, string? LongDescription, string? SeriesName, float SeriesIndex, string? Sets, IEnumerable<string> Tags, DateTimeOffset? Date)> GetCurrentAsync(int id, CancellationToken cancellationToken)
-            {
-                var document = await this.calibreDb
-                    .ListAsync(["title", "*subtitle", "comments", "tags", "series", "series_index", "*sets", "pubdate"], searchPattern: FormattableString.Invariant($"id:\"={id}\""), cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (document is null)
-                {
-                    return default;
-                }
-
-                var json = document.RootElement.EnumerateArray().First();
-
-                var title = GetCurrentTitle(json);
-                var subtitle = GetCurrentSubtitle(json);
-                var longDescription = GetCurrentLongDescription(json);
-                (var seriesName, var seriesIndex) = GetCurrentSeries(json);
-                var sets = GetCurrentSets(json);
-                var tags = GetCurrentTags(json);
-                var date = GetCurrentDate(json);
-                return (title, subtitle, longDescription, seriesName, seriesIndex, sets, tags, date);
-
-                static string GetCurrentTitle(System.Text.Json.JsonElement json)
-                {
-                    return json.GetProperty("title").GetString();
-                }
-
-                static string? GetCurrentSubtitle(System.Text.Json.JsonElement json)
-                {
-                    return json.TryGetProperty("*subtitle", out var subtitle) ? subtitle.GetString() : default;
-                }
-
-                static string? GetCurrentLongDescription(System.Text.Json.JsonElement json)
-                {
-                    return SanitiseHtml(json.GetProperty("comments").GetString());
-                }
-
-                static DateTimeOffset? GetCurrentDate(System.Text.Json.JsonElement json)
-                {
-                    return json.GetProperty("pubdate").GetDateTimeOffset();
-                }
-
-                static (string? Name, float Index) GetCurrentSeries(System.Text.Json.JsonElement json)
-                {
-                    return (GetSeries(json), json.GetProperty("series_index").GetSingle());
-
-                    static string? GetSeries(System.Text.Json.JsonElement json)
-                    {
-                        return json.TryGetProperty("series", out var seriesProperty)
-                            ? seriesProperty.GetString()
-                            : default;
-                    }
-                }
-
-                static string? GetCurrentSets(System.Text.Json.JsonElement json)
-                {
-                    var sets = GetSets(json);
-                    return string.Join(",", sets);
-
-                    static IEnumerable<string> GetSets(System.Text.Json.JsonElement json)
-                    {
-                        if (json.TryGetProperty("*sets", out var setsProperty))
-                        {
-                            if (setsProperty.ValueKind == System.Text.Json.JsonValueKind.Array)
-                            {
-                                foreach (var element in setsProperty.EnumerateArray())
-                                {
-                                    if (element.GetString() is string set)
-                                    {
-                                        yield return set;
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                if (setsProperty.GetString() is string set)
-                                {
-                                    yield return set;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                static IEnumerable<string> GetCurrentTags(System.Text.Json.JsonElement json)
-                {
-                    if (json.TryGetProperty("tags", out var tagsProperty))
-                    {
-                        if (tagsProperty.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        {
-                            foreach (var element in tagsProperty.EnumerateArray())
-                            {
-                                if (element.GetString() is string tag)
-                                {
-                                    yield return tag;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            if (tagsProperty.GetString() is string tag)
-                            {
-                                yield return tag;
-                            }
-                        }
-                    }
-                }
-            }
-
             IEnumerable<FieldToUpdate> UpdateTitle(string title, string currentTitle)
             {
                 if (string.Equals(title, currentTitle, StringComparison.Ordinal))
@@ -469,6 +368,35 @@ public class CalibreLibrary : IDisposable
                 // execute calibredb to update the description
                 this.logger.LogInformation("Updating title");
                 yield return new FieldToUpdate("title", title);
+            }
+
+            IEnumerable<FieldToUpdate> UpdateIdentifiers(IReadOnlyDictionary<string, object> identifiers, IReadOnlyDictionary<string, object> currentIdentifiers)
+            {
+                if (!Same(identifiers, currentIdentifiers))
+                {
+                    yield return new FieldToUpdate("identifiers", string.Join(",", identifiers.Select(id => $"{id.Key}:{id.Value}")));
+                }
+
+                static bool Same(IReadOnlyDictionary<string, object> first, IReadOnlyDictionary<string, object> second)
+                {
+                    foreach (var item in first)
+                    {
+                        if (!second.TryGetValue(item.Key, out var value) || !item.Value.Equals(value))
+                        {
+                            return false;
+                        }
+                    }
+
+                    foreach (var item in second)
+                    {
+                        if (!first.TryGetValue(item.Key, out var value) || !item.Value.Equals(value))
+                        {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                }
             }
 
             IEnumerable<FieldToUpdate> UpdateSubtitle(string? subtitle, string? currentSubtitle)
@@ -903,6 +831,115 @@ public class CalibreLibrary : IDisposable
         static CalibreBook? GetCalibreBook(System.Text.Json.JsonDocument? document, Func<System.Text.Json.JsonElement, bool> predicate)
         {
             return GetCalibreBooks(document, predicate).SingleOrDefault();
+        }
+    }
+
+    private async Task<(string Title, string? Subtitle, string? LongDescription, string? SeriesName, float SeriesIndex, string? Sets, IEnumerable<string> Tags, DateTimeOffset? Date)> GetCurrentAsync(int id, CancellationToken cancellationToken)
+    {
+        var document = await this.calibreDb
+            .ListAsync(["title", "*subtitle", "comments", "tags", "series", "series_index", "*sets", "pubdate"], searchPattern: FormattableString.Invariant($"id:\"={id}\""), cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        if (document is null)
+        {
+            return default;
+        }
+
+        var json = document.RootElement.EnumerateArray().First();
+
+        var title = GetCurrentTitle(json);
+        var subtitle = GetCurrentSubtitle(json);
+        var longDescription = GetCurrentLongDescription(json);
+        (var seriesName, var seriesIndex) = GetCurrentSeries(json);
+        var sets = GetCurrentSets(json);
+        var tags = GetCurrentTags(json);
+        var date = GetCurrentDate(json);
+        return (title, subtitle, longDescription, seriesName, seriesIndex, sets, tags, date);
+
+        static string GetCurrentTitle(System.Text.Json.JsonElement json)
+        {
+            return json.GetProperty("title").GetString();
+        }
+
+        static string? GetCurrentSubtitle(System.Text.Json.JsonElement json)
+        {
+            return json.TryGetProperty("*subtitle", out var subtitle) ? subtitle.GetString() : default;
+        }
+
+        static string? GetCurrentLongDescription(System.Text.Json.JsonElement json)
+        {
+            return SanitiseHtml(json.GetProperty("comments").GetString());
+        }
+
+        static DateTimeOffset? GetCurrentDate(System.Text.Json.JsonElement json)
+        {
+            return json.GetProperty("pubdate").GetDateTimeOffset();
+        }
+
+        static (string? Name, float Index) GetCurrentSeries(System.Text.Json.JsonElement json)
+        {
+            return (GetSeries(json), json.GetProperty("series_index").GetSingle());
+
+            static string? GetSeries(System.Text.Json.JsonElement json)
+            {
+                return json.TryGetProperty("series", out var seriesProperty)
+                    ? seriesProperty.GetString()
+                    : default;
+            }
+        }
+
+        static string? GetCurrentSets(System.Text.Json.JsonElement json)
+        {
+            var sets = GetSets(json);
+            return string.Join(",", sets);
+
+            static IEnumerable<string> GetSets(System.Text.Json.JsonElement json)
+            {
+                if (json.TryGetProperty("*sets", out var setsProperty))
+                {
+                    if (setsProperty.ValueKind is System.Text.Json.JsonValueKind.Array)
+                    {
+                        foreach (var element in setsProperty.EnumerateArray())
+                        {
+                            if (element.GetString() is string set)
+                            {
+                                yield return set;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        if (setsProperty.GetString() is string set)
+                        {
+                            yield return set;
+                        }
+                    }
+                }
+            }
+        }
+
+        static IEnumerable<string> GetCurrentTags(System.Text.Json.JsonElement json)
+        {
+            if (json.TryGetProperty("tags", out var tagsProperty))
+            {
+                if (tagsProperty.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var element in tagsProperty.EnumerateArray())
+                    {
+                        if (element.GetString() is string tag)
+                        {
+                            yield return tag;
+                        }
+                    }
+                }
+                else
+                {
+                    if (tagsProperty.GetString() is string tag)
+                    {
+                        yield return tag;
+                    }
+                }
+            }
         }
     }
 

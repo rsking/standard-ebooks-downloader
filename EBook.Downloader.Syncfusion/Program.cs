@@ -39,7 +39,7 @@ var configuration = new CliConfiguration(rootCommand)
         });
 
 return await configuration
-    .InvokeAsync(args.Select(Environment.ExpandEnvironmentVariables).ToArray())
+    .InvokeAsync([.. args.Select(Environment.ExpandEnvironmentVariables)])
     .ConfigureAwait(false);
 
 static async Task Process(

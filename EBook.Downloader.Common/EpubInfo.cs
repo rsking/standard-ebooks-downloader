@@ -26,7 +26,7 @@ public record class EpubInfo
     /// <summary>
     /// Gets the subtitle.
     /// </summary>
-    public string? Subtitle { get; private init; }
+    public string? Subtitle { get; internal init; }
 
     /// <summary>
     /// Gets the date.
@@ -46,7 +46,7 @@ public record class EpubInfo
     /// <summary>
     /// Gets the identifiers.
     /// </summary>
-    public IReadOnlyDictionary<string, string> Identifiers { get; init; } = System.Collections.Immutable.ImmutableDictionary<string, string>.Empty;
+    public IReadOnlyDictionary<string, object> Identifiers { get; init; } = System.Collections.Immutable.ImmutableDictionary<string, object>.Empty;
 
     /// <summary>
     /// Gets the description.
@@ -96,12 +96,12 @@ public record class EpubInfo
 
         return new EpubInfo
         {
-            Authors = authors.ToArray(),
+            Authors = [.. authors],
             Title = title,
             Subtitle = subtitle,
             Date = date,
-            Publishers = publishers.ToArray(),
-            Tags = tags.ToArray(),
+            Publishers = [.. publishers],
+            Tags = [.. tags],
             Identifiers = identifiers,
             Description = description,
             LongDescription = longDescription,
@@ -161,12 +161,20 @@ public record class EpubInfo
             }
         }
 
-        static IEnumerable<(string Key, string Value)> GetIdentifiers(System.Xml.XmlDocument document, System.Xml.XmlNamespaceManager manager)
+        static IEnumerable<(string Key, object Value)> GetIdentifiers(System.Xml.XmlDocument document, System.Xml.XmlNamespaceManager manager)
         {
             if (document.SelectSingleNode("/x:package/x:metadata/dc:identifier[@id='uid']", manager) is { } identifier)
             {
-                var split = identifier.InnerText.Split(ColonSeparator, 2);
-                yield return (split[0], split[1]);
+                var text = identifier.InnerText;
+                if (Uri.TryCreate(text, UriKind.Absolute, out var uri))
+                {
+                    yield return ("url", uri);
+                }
+                else
+                {
+                    var split = text.Split(ColonSeparator, 2);
+                    yield return (split[0], Uri.TryCreate(split[1], UriKind.Absolute, out uri) ? uri : split[1]);
+                }
             }
         }
 

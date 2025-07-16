@@ -132,7 +132,7 @@ var configuration = new CliConfiguration(rootCommand)
         });
 
 return await configuration
-    .InvokeAsync(args.Select(Environment.ExpandEnvironmentVariables).ToArray())
+    .InvokeAsync([.. args.Select(Environment.ExpandEnvironmentVariables)])
     .ConfigureAwait(false);
 
 static DateTime? ParseArgument(ArgumentResult result)
@@ -368,15 +368,23 @@ static async Task Metadata(
     var sets = Sanitize(categories.Where(category => category.CategoryType == EBook.Downloader.Calibre.CategoryType.Sets).Select(category => category.TagName));
     var series = Sanitize(categories.Where(category => category.CategoryType == EBook.Downloader.Calibre.CategoryType.Series).Select(category => category.TagName));
 
-    await foreach (var book in calibreLibrary.GetBooksByPublisherAsync("Standard Ebooks", cancellationToken).ConfigureAwait(false))
+    await foreach (var book in calibreLibrary.GetBooksByPublisherAsync("Standard Ebooks", cancellationToken).SkipWhile(b => b.Id is not 3398).ConfigureAwait(false))
     {
         programLogger.LogInformation("Processing book {Title}", book.Name);
         var filePath = book.GetFullPath(calibreLibrary.Path, EpubExtension);
         if (File.Exists(filePath))
         {
+            var attributes = File.GetAttributes(filePath);
+
             var epub = EpubInfo.Parse(filePath, parseDescription: true);
             epub = await UpdateEpubInfoAsync(epub, calibreLibrary, forcedSeriesEnumerable, forcedSetsEnumerable, authors, series, sets, programLogger, cancellationToken).ConfigureAwait(false);
             await calibreLibrary.UpdateAsync(book, epub, maxTimeOffset, cancellationToken).ConfigureAwait(false);
+
+            // set the name attributes
+            if (File.GetAttributes(filePath) != attributes)
+            {
+                File.SetAttributes(filePath, attributes);
+            }
         }
         else
         {
@@ -494,6 +502,10 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
                     {
                         logger.LogWarning("Failed to find collection for {Collection}", collection.Value);
                     }
+                }
+                else if (uri.StartsWith("calibre", StringComparison.Ordinal))
+                {
+                    logger.LogTrace("HREF is already a calibre link: {Uri}", uri);
                 }
                 else
                 {
@@ -642,6 +654,7 @@ static async Task DownloadIfRequired(
     int maxTimeOffset,
     CancellationToken cancellationToken)
 {
+    uri = AddQuery(uri);
     var actualUri = await uri.ShouldDownloadAsync(
         lastWriteTimeUtc,
         httpClientFactory,
@@ -654,7 +667,8 @@ static async Task DownloadIfRequired(
             var number = Math.Max(split.Length - 1, 2);
             split = split[..number];
             var fileName = string.Join('_', split.Take(number));
-            return new Uri(baseUri + fileName + GetExtension(uriString));
+
+            return AddQuery(new Uri(baseUri + fileName + GetExtension(uriString)));
 
             static string GetFileNameWithoutExtension(string path)
             {
@@ -717,6 +731,12 @@ static async Task DownloadIfRequired(
             }
         }
     }
+
+    static Uri AddQuery(Uri uri)
+    {
+        var uriBuilder = new UriBuilder(uri) { Query = "source=download" };
+        return uriBuilder.Uri;
+    }
 }
 
 static IEnumerable<System.Text.RegularExpressions.Regex> GetRegexFromFile(FileInfo? input)
@@ -727,10 +747,9 @@ static IEnumerable<System.Text.RegularExpressions.Regex> GetRegexFromFile(FileIn
 
     IEnumerable<System.Text.RegularExpressions.Regex> ReadFromFile(string path)
     {
-        return File
+        return [.. File
             .ReadLines(path)
-            .Select(line => new System.Text.RegularExpressions.Regex(line, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))
-            .ToArray();
+            .Select(line => new System.Text.RegularExpressions.Regex(line, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))];
     }
 }
 
