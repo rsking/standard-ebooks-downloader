@@ -299,10 +299,10 @@ public class CalibreLibrary : IDisposable
 
             void UpdateLastWriteTime(string path, string name, EpubInfo info)
             {
-                var fullPath = System.IO.Path.Combine(this.Path, path, $"{name}{info.Path.Extension}");
-                if (File.Exists(fullPath))
+                var filePath = System.IO.Path.Combine(this.Path, path, $"{name}{info.Path.Extension}");
+                if (File.Exists(filePath))
                 {
-                    _ = new FileInfo(fullPath) { LastWriteTime = info.Path.LastWriteTime };
+                    _ = new FileInfo(filePath) { LastWriteTime = info.Path.LastWriteTime };
                 }
             }
         }

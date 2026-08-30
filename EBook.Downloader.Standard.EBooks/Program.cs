@@ -14,7 +14,7 @@ using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using NeoSmart.Caching.Sqlite.AspNetCore;
+using NeoSmart.Caching.Sqlite;
 using Serilog;
 
 const int SentinelRetryCount = 30;
@@ -75,14 +75,14 @@ var updateCommand = new CliCommand("update")
 
 updateCommand.SetAction((parseResult, cancellationToken) =>
     Update(
-    parseResult.GetHost(),
-    parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument).ThrowIfNull(),
-    parseResult.GetValue(outputPathOption).ThrowIfNull(),
-    parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption),
-    parseResult.GetValue(maxTimeOffsetOption),
-    parseResult.GetValue(forcedSeriesOption),
-    parseResult.GetValue(forcedSetsOption),
-    cancellationToken));
+        parseResult.GetHost(),
+        parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument).ThrowIfNull(),
+        parseResult.GetValue(outputPathOption).ThrowIfNull(),
+        parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption),
+        parseResult.GetValue(maxTimeOffsetOption),
+        parseResult.GetValue(forcedSeriesOption),
+        parseResult.GetValue(forcedSetsOption),
+        cancellationToken));
 
 var rootCommand = new CliRootCommand("Standard EBook Downloader")
 {
@@ -368,7 +368,7 @@ static async Task Metadata(
     var sets = Sanitize(categories.Where(category => category.CategoryType == EBook.Downloader.Calibre.CategoryType.Sets).Select(category => category.TagName));
     var series = Sanitize(categories.Where(category => category.CategoryType == EBook.Downloader.Calibre.CategoryType.Series).Select(category => category.TagName));
 
-    await foreach (var book in calibreLibrary.GetBooksByPublisherAsync("Standard Ebooks", cancellationToken).SkipWhile(b => b.Id is not 3398).ConfigureAwait(false))
+    await foreach (var book in calibreLibrary.GetBooksByPublisherAsync("Standard Ebooks", cancellationToken).OrderByDescending(b => b.LastModified).WithCancellation(cancellationToken).ConfigureAwait(false))
     {
         programLogger.LogInformation("Processing book {Title}", book.Name);
         var filePath = book.GetFullPath(calibreLibrary.Path, EpubExtension);
@@ -462,7 +462,7 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
                     if (authors.TryGetValues(Strip(authorGroup.Value), out var author))
                     {
                         var search = $"{Author}:\"={author.First()}\"";
-                        anchor.Href = string.Concat("calibre://search/_?eq=", ConvertStringToHex(search, System.Text.Encoding.UTF8));
+                        anchor.Href = $"calibre://search/_?eq={ConvertStringToHex(search, System.Text.Encoding.UTF8)}";
                         updated = true;
                     }
                     else
@@ -495,7 +495,7 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
                     if (type is not null && value is not null)
                     {
                         var search = $"{type}:\"={value.First()}\"";
-                        anchor.Href = string.Concat("calibre://search/_?eq=", ConvertStringToHex(search, System.Text.Encoding.UTF8));
+                        anchor.Href = $"calibre://search/_?eq={ConvertStringToHex(search, System.Text.Encoding.UTF8)}";
                         updated = true;
                     }
                     else
@@ -564,7 +564,7 @@ static async Task Update(
     var series = Sanitize(categories.Where(category => category.CategoryType == EBook.Downloader.Calibre.CategoryType.Series).Select(category => category.TagName));
 
     // get all the books from standard e-books
-    await foreach (var book in calibreLibrary.GetBooksByPublisherAsync("Standard Ebooks", cancellationToken).ConfigureAwait(false))
+    await foreach (var book in calibreLibrary.GetBooksByPublisherAsync("Standard Ebooks", cancellationToken).OrderByDescending(b => b.LastModified).WithCancellation(cancellationToken).ConfigureAwait(false))
     {
         if (book.Identifiers.TryGetValue(Url, out var uriValue) && uriValue is Uri uri)
         {
@@ -657,6 +657,7 @@ static async Task DownloadIfRequired(
     uri = AddQuery(uri);
     var actualUri = await uri.ShouldDownloadAsync(
         lastWriteTimeUtc,
+        programLogger,
         httpClientFactory,
         url =>
         {

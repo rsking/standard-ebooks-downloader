@@ -111,7 +111,9 @@ public record class CalibreBook
     /// <returns>The file info for the book.</returns>
     public string GetFullPath(string path, string extension)
     {
+#pragma warning disable S3878 // Arrays should not be created for params parameters
         return System.IO.Path.Combine([.. GetEnumerable(path), .. GetPathsSegments(this.Path), .. GetEnumerable(this.Name + extension)]);
+#pragma warning restore S3878 // Arrays should not be created for params parameters
 
         static IEnumerable<string> GetEnumerable(string value)
         {

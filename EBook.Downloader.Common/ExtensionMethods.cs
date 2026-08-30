@@ -6,6 +6,8 @@
 
 namespace EBook.Downloader.Common;
 
+using Microsoft.Extensions.Logging;
+
 /// <summary>
 /// Extension methods.
 /// </summary>
@@ -16,11 +18,12 @@ public static class ExtensionMethods
     /// </summary>
     /// <param name="uri">The uri to check.</param>
     /// <param name="dateTime">The last modified date time.</param>
+    /// <param name="logger">The logger.</param>
     /// <param name="clientFactory">The client factory.</param>
     /// <param name="modifier">The URI modifier.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>Returns the download URI if the last modified date does not match; otherwise <see langword="null"/>.</returns>
-    public static async Task<Uri?> ShouldDownloadAsync(this Uri uri, DateTime dateTime, IHttpClientFactory? clientFactory = default, Func<Uri, Uri>? modifier = default, CancellationToken cancellationToken = default)
+    public static async Task<Uri?> ShouldDownloadAsync(this Uri uri, DateTime dateTime, ILogger logger, IHttpClientFactory? clientFactory = default, Func<Uri, Uri>? modifier = default, CancellationToken cancellationToken = default)
     {
         using var handler = clientFactory is null
             ? new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.None }
@@ -29,14 +32,14 @@ public static class ExtensionMethods
             ? clientFactory.CreateClient("header")
             : new HttpClient(handler);
 
-        var lastModified = await GetDateTimeOffsetAsync(uri, client, cancellationToken).ConfigureAwait(false);
+        var lastModified = await GetDateTimeOffsetAsync(uri, client, logger, cancellationToken).ConfigureAwait(false);
         if (!lastModified.HasValue && modifier is not null)
         {
             Uri updated;
             while ((updated = modifier(uri)) != uri)
             {
                 uri = updated;
-                lastModified = await GetDateTimeOffsetAsync(uri, client, cancellationToken).ConfigureAwait(false);
+                lastModified = await GetDateTimeOffsetAsync(uri, client, logger, cancellationToken).ConfigureAwait(false);
                 if (lastModified.HasValue)
                 {
                     break;
@@ -48,13 +51,17 @@ public static class ExtensionMethods
             ? uri
             : default;
 
-        static async Task<DateTimeOffset?> GetDateTimeOffsetAsync(Uri uri, HttpClient client, CancellationToken cancellationToken)
+        static async Task<DateTimeOffset?> GetDateTimeOffsetAsync(Uri uri, HttpClient client, Microsoft.Extensions.Logging.ILogger logger, CancellationToken cancellationToken)
         {
             using var request = new HttpRequestMessage(HttpMethod.Head, uri);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            return response.IsSuccessStatusCode
-                ? response.Content.Headers.LastModified
-                : default;
+            if (response.IsSuccessStatusCode)
+            {
+                return response.Content.Headers.LastModified;
+            }
+
+            logger.LogDebug("HEAD request to \"{Uri}\" returned status code {StatusCode}.", uri, response.StatusCode);
+            return default;
         }
     }
 
@@ -69,10 +76,8 @@ public static class ExtensionMethods
     /// <returns>The task to download the file.</returns>
     public static async Task DownloadAsFileAsync(this Uri uri, string fileName, bool overwrite, IHttpClientFactory? clientFactory = null, CancellationToken cancellationToken = default)
     {
-        using var client = clientFactory is null
-            ? new HttpClient()
-            : clientFactory.CreateClient();
-        using var response = await client.GetAsync(uri, cancellationToken).ConfigureAwait(false);
+        using var disposable = new HttpClientDisposable(clientFactory);
+        using var response = await disposable.Client.GetAsync(uri, cancellationToken).ConfigureAwait(false);
         _ = response.EnsureSuccessStatusCode();
         await response.Content.ReadAsFileAsync(fileName, overwrite, cancellationToken).ConfigureAwait(false);
     }
@@ -86,10 +91,8 @@ public static class ExtensionMethods
     /// <returns>The task to download the string.</returns>
     public static async Task<string> DownloadAsStringAsync(this Uri uri, IHttpClientFactory? clientFactory = null, CancellationToken cancellationToken = default)
     {
-        using var client = clientFactory is null
-            ? new HttpClient()
-            : clientFactory.CreateClient();
-        var value = await client.GetStringAsync(uri).ConfigureAwait(false);
+        using var disposable = new HttpClientDisposable(clientFactory);
+        var value = await disposable.Client.GetStringAsync(uri).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return value;
     }
@@ -103,7 +106,7 @@ public static class ExtensionMethods
     /// <returns><see langword="true"/> if the collection a <see cref="EpubCollectionType.Series"/>; otherwise <see langword="false"/>.</returns>
     public static bool IsSeries(this EpubCollection collection, IEnumerable<System.Text.RegularExpressions.Regex> forcedSeries, IEnumerable<System.Text.RegularExpressions.Regex> forcedSets) => collection switch
     {
-        { Position: 0, Type: EpubCollectionType.Series } => false,
+        { Position: 0, Type: EpubCollectionType.Series } => true,
         { Type: EpubCollectionType.Series } => !forcedSets.IsAnyMatch(collection.Name),
         { Type: EpubCollectionType.Set } => forcedSeries.IsAnyMatch(collection.Name),
         _ => false,
@@ -118,7 +121,7 @@ public static class ExtensionMethods
     /// <returns><see langword="true"/> if the collection a <see cref="EpubCollectionType.Set"/>; otherwise <see langword="false"/>.</returns>
     public static bool IsSet(this EpubCollection collection, IEnumerable<System.Text.RegularExpressions.Regex> forcedSeries, IEnumerable<System.Text.RegularExpressions.Regex> forcedSets) => collection switch
     {
-        { Position: 0, Type: not EpubCollectionType.Set } => true,
+        { Position: 0, Type: EpubCollectionType.Set } => true,
         { Type: EpubCollectionType.Series } => forcedSets.IsAnyMatch(collection.Name),
         { Type: EpubCollectionType.Set } => !forcedSeries.IsAnyMatch(collection.Name),
         _ => false,
@@ -171,5 +174,22 @@ public static class ExtensionMethods
                 File.Delete(fileName);
             }
         }
+    }
+
+    private sealed class HttpClientDisposable(IHttpClientFactory? factory) : IDisposable
+    {
+        private HttpClient? client;
+
+        public HttpClient Client => this.client ??= this.CreateHttpClient();
+
+        public void Dispose()
+        {
+            if (factory is null)
+            {
+                this.client?.Dispose();
+            }
+        }
+
+        private HttpClient CreateHttpClient() => factory?.CreateClient() ?? new HttpClient();
     }
 }
