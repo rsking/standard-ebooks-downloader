@@ -14,7 +14,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" VersionOverride="2.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" VersionOverride="2.1.0" />
     <PackageReference Include="System.Collections.Immutable" VersionOverride="1.2.0" />
-    <PackageReference Include="Lucene.Net.Analysis.Common" VersionOverride="4.8.0-beta00001" />
+    <PackageReference Include="Lucene.Net.Analysis.Common" VersionOverride="4.8.0-beta00005" />
   </ItemGroup>
 
   <ItemGroup>

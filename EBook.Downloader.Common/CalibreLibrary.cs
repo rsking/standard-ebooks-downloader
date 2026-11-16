@@ -163,7 +163,7 @@ public class CalibreLibrary : IDisposable
                 // see if we need to add the book or add the format
                 book = await this.GetCalibreBookAsync(new Calibre.Identifier(identifier.Key, identifier.Value), cancellationToken).ConfigureAwait(false);
 
-                if (book is { Id: { } id } && info is { Path: { } infoPath })
+                if (book is { Id: var id } && info is { Path: { } infoPath })
                 {
                     // add this format
                     await this.calibreDb.AddFormatAsync(id, infoPath, dontReplace: true, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -189,7 +189,10 @@ public class CalibreLibrary : IDisposable
                 if (!CheckFiles(info.Path, fullPath, this.logger))
                 {
                     // files are not the same. Copy in the new file
-                    this.logger.LogInformation("Replacing {Name} as files do not match", book.Name);
+                    if (this.logger.IsEnabled(LogLevel.Information))
+                    {
+                        this.logger.LogInformation("Replacing {Name} as files do not match", book.Name);
+                    }
 
                     // access the destination file first
                     var bytes = new byte[ushort.MaxValue];
@@ -370,7 +373,7 @@ public class CalibreLibrary : IDisposable
                 yield return new FieldToUpdate("title", title);
             }
 
-            IEnumerable<FieldToUpdate> UpdateIdentifiers(IReadOnlyDictionary<string, object> identifiers, IReadOnlyDictionary<string, object> currentIdentifiers)
+            static IEnumerable<FieldToUpdate> UpdateIdentifiers(IReadOnlyDictionary<string, object> identifiers, IReadOnlyDictionary<string, object> currentIdentifiers)
             {
                 if (!Same(identifiers, currentIdentifiers))
                 {
@@ -444,7 +447,7 @@ public class CalibreLibrary : IDisposable
 
             IEnumerable<FieldToUpdate> UpdateSeries(string? name, float index, string? currentName, float currentIndex)
             {
-                if (string.Equals(currentName, name, StringComparison.Ordinal) && (name is null || currentIndex == index))
+                if (string.Equals(currentName, name, StringComparison.Ordinal) && (name is null || IsSame(currentIndex, index)))
                 {
                     // neither have a series, or the indexes match in the same series.
                     yield break;
@@ -457,24 +460,46 @@ public class CalibreLibrary : IDisposable
                     yield return new FieldToUpdate("series", name);
                     yield return new FieldToUpdate("series_index", 0);
                 }
-                else if (!string.Equals(currentName, name, StringComparison.Ordinal) && currentIndex != index)
+                else if (!string.Equals(currentName, name, StringComparison.Ordinal) && IsDifferent(currentIndex, index))
                 {
                     // execute calibredb to update the series index
-                    this.logger.LogInformation("Updating series and index to {Series}:{SeriesIndex}", name, index);
+                    if (this.logger.IsEnabled(LogLevel.Information))
+                    {
+                        this.logger.LogInformation("Updating series and index to {Series}:{SeriesIndex}", name, index);
+                    }
+
                     yield return new FieldToUpdate("series", name);
                     yield return new FieldToUpdate("series_index", index);
                 }
-                else if (!string.Equals(currentName, name, StringComparison.Ordinal) && currentIndex == index)
+                else if (!string.Equals(currentName, name, StringComparison.Ordinal) && IsSame(currentIndex, index))
                 {
                     // execute calibredb to update the series
-                    this.logger.LogInformation("Updating series to {Series}:{SeriesIndex}", name, index);
+                    if (this.logger.IsEnabled(LogLevel.Information))
+                    {
+                        this.logger.LogInformation("Updating series to {Series}:{SeriesIndex}", name, index);
+                    }
+
                     yield return new FieldToUpdate("series", name);
                 }
-                else if (string.Equals(currentName, name, StringComparison.Ordinal) && currentIndex != index)
+                else if (string.Equals(currentName, name, StringComparison.Ordinal) && IsDifferent(currentIndex, index))
                 {
                     // execute calibredb to update the series index
-                    this.logger.LogInformation("Updating series index to {Series}:{SeriesIndex}", name, index);
+                    if (this.logger.IsEnabled(LogLevel.Information))
+                    {
+                        this.logger.LogInformation("Updating series index to {Series}:{SeriesIndex}", name, index);
+                    }
+
                     yield return new FieldToUpdate("series_index", index);
+                }
+
+                static bool IsSame(float first, float second)
+                {
+                    return Math.Abs(first - second) < float.Epsilon;
+                }
+
+                static bool IsDifferent(float first, float second)
+                {
+                    return Math.Abs(first - second) > float.Epsilon;
                 }
             }
 
@@ -490,13 +515,16 @@ public class CalibreLibrary : IDisposable
                         yield break;
                     }
 
-                    if (string.IsNullOrEmpty(sets))
+                    if (this.logger.IsEnabled(LogLevel.Information))
                     {
-                        this.logger.LogInformation("Clearing sets");
-                    }
-                    else
-                    {
-                        this.logger.LogInformation("Updating sets to {Sets}", sets);
+                        if (string.IsNullOrEmpty(sets))
+                        {
+                            this.logger.LogInformation("Clearing sets");
+                        }
+                        else
+                        {
+                            this.logger.LogInformation("Updating sets to {Sets}", sets);
+                        }
                     }
 
                     yield return new FieldToUpdate("#sets", sets);
@@ -518,13 +546,16 @@ public class CalibreLibrary : IDisposable
                         yield break;
                     }
 
-                    if (string.IsNullOrEmpty(tagsString))
+                    if (this.logger.IsEnabled(LogLevel.Information))
                     {
-                        this.logger.LogInformation("Clearing tags");
-                    }
-                    else
-                    {
-                        this.logger.LogInformation("Updating tags to {Tags}", tagsString);
+                        if (string.IsNullOrEmpty(tagsString))
+                        {
+                            this.logger.LogInformation("Clearing tags");
+                        }
+                        else
+                        {
+                            this.logger.LogInformation("Updating tags to {Tags}", tagsString);
+                        }
                     }
 
                     yield return new FieldToUpdate("tags", tagsString);
@@ -594,7 +625,11 @@ public class CalibreLibrary : IDisposable
                 if (Math.Abs(difference.TotalMinutes) > maxTimeOffset || difference.TotalMinutes > 0)
                 {
                     // write this to the database
-                    this.logger.LogInformation("Updating last modified time for {Name} in the database from {Previous} to {New}", name, lastModified.ToUniversalTime(), fileLastModified);
+                    if (this.logger.IsEnabled(LogLevel.Information))
+                    {
+                        this.logger.LogInformation("Updating last modified time for {Name} in the database from {Previous} to {New}", name, lastModified.ToUniversalTime(), fileLastModified);
+                    }
+
                     this.updateLastModifiedCommand.Parameters[":lastModified"].Value = fileLastModified.ToString("yyyy-MM-dd HH:mm:ss.ffffffzzz", System.Globalization.CultureInfo.InvariantCulture);
                     this.updateLastModifiedCommand.Parameters[":id"].Value = id;
 
@@ -778,7 +813,7 @@ public class CalibreLibrary : IDisposable
                     const int first = 0;
                     var last = split.Length - 1;
 
-                    foreach (var (word, index) in split.Select((w, i) => (word: w.Trim(), index: i)))
+                    foreach (var (word, index) in split.Select((w, i) => (Word: w.Trim(), Index: i)))
                     {
                         if (index != first
                             && index != last

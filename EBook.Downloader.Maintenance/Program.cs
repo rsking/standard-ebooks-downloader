@@ -11,33 +11,38 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-var tagsCommand = new CliCommand(nameof(Tags).ToLowerInvariant())
+var tagsCommand = new Command(nameof(Tags).ToLowerInvariant())
 {
     EBook.Downloader.CommandLine.LibraryPathArgument,
 };
 
-tagsCommand.SetAction((parseResult, cancellationToken) => Tags(parseResult.GetHost(), parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument)!, parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption), cancellationToken));
+tagsCommand.SetAction((parseResult, cancellationToken) => Tags(ThrowIfNull(parseResult.GetHost()), parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument)!, parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption), cancellationToken));
 
-var descriptionCommand = new CliCommand(nameof(Description).ToLowerInvariant())
+var descriptionCommand = new Command(nameof(Description).ToLowerInvariant())
 {
     EBook.Downloader.CommandLine.LibraryPathArgument,
 };
 
-descriptionCommand.SetAction((parseResult, cancellationToken) => Description(parseResult.GetHost(), parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument)!, parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption), cancellationToken));
+descriptionCommand.SetAction((parseResult, cancellationToken) => Description(ThrowIfNull(parseResult.GetHost()), parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument)!, parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption), cancellationToken));
 
-var rootCommand = new CliRootCommand("Calibre EBook Maintenence")
+var rootCommand = new RootCommand("Calibre EBook Maintenence")
 {
     tagsCommand,
     descriptionCommand,
     EBook.Downloader.CommandLine.UseContentServerOption,
 };
 
-var configuration = new CliConfiguration(rootCommand)
-    .UseHost(Host.CreateDefaultBuilder, builder => builder.ConfigureServices(services => services.Configure<InvocationLifetimeOptions>(options => options.SuppressStatusMessages = true)));
-
-return await configuration
-    .InvokeAsync([.. args.Select(Environment.ExpandEnvironmentVariables)])
+return await rootCommand
+    .UseHost(Host.CreateDefaultBuilder, (_, builder) => builder.ConfigureServices(services => services.Configure<InvocationLifetimeOptions>(options => options.SuppressStatusMessages = true)))
+    .Parse([.. args.Select(Environment.ExpandEnvironmentVariables)])
+    .InvokeAsync()
     .ConfigureAwait(false);
+
+static T ThrowIfNull<T>(T? value)
+{
+    ArgumentNullException.ThrowIfNull(value);
+    return value;
+}
 
 static async Task Tags(
     IHost host,
@@ -72,7 +77,7 @@ static async Task Tags(
                 const int first = 0;
                 var last = split.Length - 1;
 
-                foreach (var (word, index) in split.Select((w, i) => (word: w.Trim(), index: i)))
+                foreach (var (word, index) in split.Select((w, i) => (Word: w.Trim(), Index: i)))
                 {
                     if (index != first
                         && index != last

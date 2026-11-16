@@ -24,15 +24,15 @@ const int MaxTimeOffset = 180;
 const string AtomUrl = "https://standardebooks.org/feeds/atom/new-releases";
 #pragma warning restore S1075 // URIs should not be hardcoded
 
-var maxTimeOffsetOption = new CliOption<int>("-m", "--max-time-offset") { DefaultValueFactory = _ => MaxTimeOffset, Description = "The maximum time offset", Recursive = true };
-var forcedSeriesOption = new CliOption<FileInfo?>("-f", "--forced-series") { Description = "A files containing the names of sets that should be series", Recursive = true };
-var forcedSetsOption = new CliOption<FileInfo?>("-s", "--forced-sets") { Description = "A files containing the names of sets that should be sets", Recursive = true };
+var maxTimeOffsetOption = new Option<int>("-m", "--max-time-offset") { DefaultValueFactory = _ => MaxTimeOffset, Description = "The maximum time offset", Recursive = true };
+var forcedSeriesOption = new Option<FileInfo?>("-f", "--forced-series") { Description = "A files containing the names of sets that should be series", Recursive = true };
+var forcedSetsOption = new Option<FileInfo?>("-s", "--forced-sets") { Description = "A files containing the names of sets that should be sets", Recursive = true };
 
-var outputPathOption = new CliOption<DirectoryInfo>("-o", "--output-path") { DefaultValueFactory = _ => new DirectoryInfo(Environment.CurrentDirectory), Description = "The output path", HelpName = "PATH", Arity = ArgumentArity.ExactlyOne }.AcceptExistingOnly();
-var resyncOption = new CliOption<bool>("-r", "--resync") { Description = "Forget the last saved state, perform a full sync" };
-var afterOption = new CliOption<DateTime?>("-a", "--after") { CustomParser = ParseArgument, Description = "The time to download books after" };
+var outputPathOption = new Option<DirectoryInfo>("-o", "--output-path") { DefaultValueFactory = _ => new DirectoryInfo(Environment.CurrentDirectory), Description = "The output path", HelpName = "PATH", Arity = ArgumentArity.ExactlyOne }.AcceptExistingOnly();
+var resyncOption = new Option<bool>("-r", "--resync") { Description = "Forget the last saved state, perform a full sync" };
+var afterOption = new Option<DateTime?>("-a", "--after") { CustomParser = ParseArgument, Description = "The time to download books after" };
 
-var downloadCommand = new CliCommand("download")
+var downloadCommand = new Command("download")
 {
     EBook.Downloader.CommandLine.LibraryPathArgument,
     outputPathOption,
@@ -41,7 +41,7 @@ var downloadCommand = new CliCommand("download")
 };
 
 downloadCommand.SetAction((parseResult, cancellationToken) => Download(
-    parseResult.GetHost(),
+    ThrowIfNull(parseResult.GetHost()),
     parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument).ThrowIfNull(),
     parseResult.GetValue(outputPathOption).ThrowIfNull(),
     parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption),
@@ -52,14 +52,14 @@ downloadCommand.SetAction((parseResult, cancellationToken) => Download(
     parseResult.GetValue(forcedSetsOption),
     cancellationToken));
 
-var metadataCommand = new CliCommand("metadata")
+var metadataCommand = new Command("metadata")
 {
     EBook.Downloader.CommandLine.LibraryPathArgument,
 };
 
 metadataCommand.SetAction((parseResult, cancellationToken) =>
     Metadata(
-        parseResult.GetHost(),
+        ThrowIfNull(parseResult.GetHost()),
         parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument).ThrowIfNull(),
         parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption),
         parseResult.GetValue(maxTimeOffsetOption),
@@ -67,7 +67,7 @@ metadataCommand.SetAction((parseResult, cancellationToken) =>
         parseResult.GetValue(forcedSetsOption),
         cancellationToken));
 
-var updateCommand = new CliCommand("update")
+var updateCommand = new Command("update")
 {
     EBook.Downloader.CommandLine.LibraryPathArgument,
     outputPathOption,
@@ -75,7 +75,7 @@ var updateCommand = new CliCommand("update")
 
 updateCommand.SetAction((parseResult, cancellationToken) =>
     Update(
-        parseResult.GetHost(),
+        ThrowIfNull(parseResult.GetHost()),
         parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument).ThrowIfNull(),
         parseResult.GetValue(outputPathOption).ThrowIfNull(),
         parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption),
@@ -84,7 +84,7 @@ updateCommand.SetAction((parseResult, cancellationToken) =>
         parseResult.GetValue(forcedSetsOption),
         cancellationToken));
 
-var rootCommand = new CliRootCommand("Standard EBook Downloader")
+var rootCommand = new RootCommand("Standard EBook Downloader")
 {
     downloadCommand,
     metadataCommand,
@@ -95,13 +95,13 @@ var rootCommand = new CliRootCommand("Standard EBook Downloader")
     forcedSetsOption,
 };
 
-var configuration = new CliConfiguration(rootCommand)
+return await rootCommand
     .UseHost(
         Host.CreateDefaultBuilder,
-        configureHost =>
+        static (__, configureHost) =>
         {
             _ = configureHost
-                .UseSerilog((__, loggerConfiguration) =>
+                .UseSerilog(static (__, loggerConfiguration) =>
                 {
                     _ = loggerConfiguration
                         .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] <{ThreadId:00}> {Message:lj}{NewLine}{Exception}", formatProvider: System.Globalization.CultureInfo.CurrentCulture);
@@ -111,7 +111,7 @@ var configuration = new CliConfiguration(rootCommand)
                         .Enrich.WithThreadId();
                 });
             _ = configureHost
-                .ConfigureServices((__, services) =>
+                .ConfigureServices(static (__, services) =>
                 {
                     _ = services
                         .AddSqliteCache(options => options.CachePath = Path.Combine(Path.GetTempPath(), "standard.ebook.cache.sqlite"));
@@ -129,11 +129,16 @@ var configuration = new CliConfiguration(rootCommand)
                     _ = services
                         .Configure<InvocationLifetimeOptions>(options => options.SuppressStatusMessages = true);
                 });
-        });
-
-return await configuration
-    .InvokeAsync([.. args.Select(Environment.ExpandEnvironmentVariables)])
+        })
+    .Parse([.. args.Select(Environment.ExpandEnvironmentVariables)])
+    .InvokeAsync()
     .ConfigureAwait(false);
+
+static T ThrowIfNull<T>(T? value)
+{
+    ArgumentNullException.ThrowIfNull(value);
+    return value;
+}
 
 static DateTime? ParseArgument(ArgumentResult result)
 {
@@ -197,7 +202,7 @@ static async Task Download(
     };
 
     var sentinelDateTimeOffset = new DateTimeOffset(sentinelDateTime);
-    var sentinelLock = new object();
+    var sentinelLock = new Lock();
     var httpClientFactory = host.Services.GetRequiredService<IHttpClientFactory>();
     var forcedSeriesEnumerable = GetRegexFromFile(forcedSeries);
     var forcedSetsEnumerable = GetRegexFromFile(forcedSets);
@@ -212,69 +217,75 @@ static async Task Download(
     var atomUri = new Uri(AtomUrl);
     var atom = await GetAtomAsync(host.Services.GetRequiredService<IDistributedCache>(), httpClientFactory, atomUri, cancellationToken).ConfigureAwait(false);
     using var calibreLibrary = new CalibreLibrary(calibreDb, host.Services.GetRequiredService<ILogger<CalibreLibrary>>());
-    foreach (var item in atom.Feed.Items
-        .Where(item => item.LastUpdatedTime > sentinelDateTimeOffset)
-        .OrderBy(item => item.LastUpdatedTime)
-        .AsParallel())
-    {
-        // get the name, etc
-        var name = string.Join(" & ", item.Authors.Select(author => author.Name));
-        programLogger.LogInformation("Processing book {Title} - {Name} for {Date}", item.Title.Text, name, item.LastUpdatedTime);
-        using var bookScope = programLogger.BeginScope("{Title} - {Name} - {Date}", item.Title.Text, name, item.LastUpdatedTime);
-        foreach (var uri in item.Links
-            .Where(IsValidEBook)
-            .Select(AbsoluteUri))
+    await Parallel.ForEachAsync(
+        atom.Feed.Items
+            .Where(item => item.LastUpdatedTime > sentinelDateTimeOffset)
+            .OrderBy(item => item.LastUpdatedTime),
+        cancellationToken,
+        async (item, token) =>
         {
-            // get the date time
-            var extension = uri.GetExtension();
-
-            var lastWriteTimeUtc = await GetLastWriteTimeFromItem(
-                programLogger,
-                item,
-                calibreLibrary,
-                name,
-                extension,
-                maxTimeOffset,
-                cancellationToken).ConfigureAwait(false);
-
-            await DownloadIfRequired(
-                programLogger,
-                calibreLibrary,
-                httpClientFactory,
-                uri,
-                lastWriteTimeUtc,
-                outputPath,
-                extension,
-                forcedSeriesEnumerable,
-                forcedSetsEnumerable,
-                authors,
-                series,
-                sets,
-                maxTimeOffset,
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        lock (sentinelLock)
-        {
-            // update the sentinel time
-            var i = 0;
-            while (true)
+            // get the name, etc
+            var name = string.Join(" & ", item.Authors.Select(author => author.Name));
+            if (programLogger.IsEnabled(LogLevel.Information))
             {
-                i++;
-                try
-                {
-                    File.SetLastWriteTimeUtc(sentinelPath, item.LastUpdatedTime.UtcDateTime);
-                    break;
-                }
-                catch (IOException) when (i != SentinelRetryCount)
-                {
-                    // this is below our retry count
-                }
-
-                Thread.Sleep(SentinelRetryWait);
+                programLogger.LogInformation("Processing book {Title} - {Name} for {Date}", item.Title.Text, name, item.LastUpdatedTime);
             }
-        }
-    }
+
+            using var bookScope = programLogger.BeginScope("{Title} - {Name} - {Date}", item.Title.Text, name, item.LastUpdatedTime);
+            foreach (var uri in item.Links
+                .Where(IsValidEBook)
+                .Select(AbsoluteUri))
+            {
+                // get the date time
+                var extension = uri.GetExtension();
+
+                var lastWriteTimeUtc = await GetLastWriteTimeFromItem(
+                    programLogger,
+                    item,
+                    calibreLibrary,
+                    name,
+                    extension,
+                    maxTimeOffset,
+                    token).ConfigureAwait(false);
+
+                await DownloadIfRequired(
+                    programLogger,
+                    calibreLibrary,
+                    httpClientFactory,
+                    uri,
+                    lastWriteTimeUtc,
+                    outputPath,
+                    extension,
+                    forcedSeriesEnumerable,
+                    forcedSetsEnumerable,
+                    authors,
+                    series,
+                    sets,
+                    maxTimeOffset,
+                    token).ConfigureAwait(false);
+            }
+
+            lock (sentinelLock)
+            {
+                // update the sentinel time
+                var i = 0;
+                while (true)
+                {
+                    i++;
+                    try
+                    {
+                        File.SetLastWriteTimeUtc(sentinelPath, item.LastUpdatedTime.UtcDateTime);
+                        break;
+                    }
+                    catch (IOException) when (i != SentinelRetryCount)
+                    {
+                        // this is below our retry count
+                    }
+
+                    Thread.Sleep(SentinelRetryWait);
+                }
+            }
+        }).ConfigureAwait(false);
 
     static bool IsValidEBook(System.ServiceModel.Syndication.SyndicationLink link)
     {
@@ -341,7 +352,11 @@ static async Task Download(
             return lastWriteTimeUtc;
         }
 
-        programLogger.LogInformation("{Title} - {Name} - {Extension} does not exist in Calibre", item.Title.Text, name, extension.TrimStart('.'));
+        if (programLogger.IsEnabled(LogLevel.Information))
+        {
+            programLogger.LogInformation("{Title} - {Name} - {Extension} does not exist in Calibre", item.Title.Text, name, extension.TrimStart('.'));
+        }
+
         return default;
     }
 }
@@ -370,7 +385,11 @@ static async Task Metadata(
 
     await foreach (var book in calibreLibrary.GetBooksByPublisherAsync("Standard Ebooks", cancellationToken).OrderByDescending(b => b.LastModified).WithCancellation(cancellationToken).ConfigureAwait(false))
     {
-        programLogger.LogInformation("Processing book {Title}", book.Name);
+        if (programLogger.IsEnabled(LogLevel.Information))
+        {
+            programLogger.LogInformation("Processing book {Title}", book.Name);
+        }
+
         var filePath = book.GetFullPath(calibreLibrary.Path, EpubExtension);
         if (File.Exists(filePath))
         {
@@ -418,11 +437,11 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
 
     return epub with { LongDescription = longDescription, Collections = collections };
 
-    async static Task<System.Xml.XmlElement> UpdateLongDescriptionAsync(System.Xml.XmlElement longDescription, CalibreLibrary calibreLibrary, ILookup<string, string> authors, ILookup<string, string> series, ILookup<string, string> sets, Microsoft.Extensions.Logging.ILogger logger, CancellationToken cancellationToken)
+    static async Task<System.Xml.XmlElement> UpdateLongDescriptionAsync(System.Xml.XmlElement longDescription, CalibreLibrary calibreLibrary, ILookup<string, string> authors, ILookup<string, string> series, ILookup<string, string> sets, Microsoft.Extensions.Logging.ILogger logger, CancellationToken cancellationToken)
     {
-        var bookRegex = BookRegex();
-        var authorRegex = AuthorRegex();
-        var collectionsRegex = CollectionsRegex();
+        var bookRegex = BookRegex;
+        var authorRegex = AuthorRegex;
+        var collectionsRegex = CollectionsRegex;
 
         // update the description with internal links
         var document = await Parser.ParseDocumentAsync(longDescription.OuterXml, cancellationToken).ConfigureAwait(false);
@@ -442,7 +461,11 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
                         uri = uri[..index];
                     }
 
-                    logger.LogDebug("Looking up link to {Uri}", uri);
+                    if (logger.IsEnabled(LogLevel.Debug))
+                    {
+                        logger.LogDebug("Looking up link to {Uri}", uri);
+                    }
+
                     if (await calibreLibrary.GetCalibreBookAsync(new EBook.Downloader.Calibre.Identifier(Url, uri), cancellationToken).ConfigureAwait(false) is { } book)
                     {
                         anchor.Href = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"calibre://show-book/_/{book.Id}");
@@ -453,12 +476,11 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
                         logger.LogWarning("Failed to find book for {Uri}", uri);
                     }
                 }
-                else if (authorRegex.IsMatch(uri))
+                else if (authorRegex.Match(uri) is { Success: true } authorGroup)
                 {
                     logger.LogDebug("Found author URI");
 
                     // set this to seach for the author
-                    var authorGroup = authorRegex.Match(uri).Groups[Author];
                     if (authors.TryGetValues(Strip(authorGroup.Value), out var author))
                     {
                         var search = $"{Author}:\"={author.First()}\"";
@@ -475,11 +497,10 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
                         return string.Concat(author.Where(c => !char.IsDigit(c))).TrimEnd('-');
                     }
                 }
-                else if (collectionsRegex.IsMatch(uri))
+                else if (collectionsRegex.Match(uri) is { Success: true } match)
                 {
                     logger.LogDebug("Found collections URI");
 
-                    var match = collectionsRegex.Match(uri);
                     var collection = match.Groups["collection"];
 
                     string? type = default;
@@ -505,7 +526,10 @@ static async Task<EpubInfo> UpdateEpubInfoAsync(
                 }
                 else if (uri.StartsWith("calibre", StringComparison.Ordinal))
                 {
-                    logger.LogTrace("HREF is already a calibre link: {Uri}", uri);
+                    if (logger.IsEnabled(LogLevel.Trace))
+                    {
+                        logger.LogTrace("HREF is already a calibre link: {Uri}", uri);
+                    }
                 }
                 else
                 {
@@ -578,7 +602,7 @@ static async Task Update(
                 // get the extension
                 var extension = GetExtension(bookUri);
                 var last = await GetLastWriteTime(calibreLibrary, book, extension, maxTimeOffset, cancellationToken).ConfigureAwait(false);
-                await DownloadIfRequired(programLogger, calibreLibrary, httpClientFactory, bookUri, last, outputPath, extension, forcedSeriesEnumerable, forcedSetsEnumerable, authors, series, sets,  maxTimeOffset, cancellationToken).ConfigureAwait(false);
+                await DownloadIfRequired(programLogger, calibreLibrary, httpClientFactory, bookUri, last, outputPath, extension, forcedSeriesEnumerable, forcedSetsEnumerable, authors, series, sets, maxTimeOffset, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -662,7 +686,7 @@ static async Task DownloadIfRequired(
         url =>
         {
             var uriString = url.ToString();
-            var baseUri = uriString[..(uriString.LastIndexOf("/", StringComparison.OrdinalIgnoreCase) + 1)];
+            var baseUri = uriString[..(uriString.LastIndexOf('/', StringComparison.OrdinalIgnoreCase) + 1)];
 
             var split = GetFileNameWithoutExtension(uriString).Split('_');
             var number = Math.Max(split.Length - 1, 2);
@@ -685,7 +709,7 @@ static async Task DownloadIfRequired(
 
             static string GetFileName(string path)
             {
-                return path[(path.LastIndexOf('/') + 1)..];
+                return path[(path.LastIndexOf('/', StringComparison.Ordinal) + 1)..];
             }
         },
         cancellationToken).ConfigureAwait(false);
@@ -701,7 +725,11 @@ static async Task DownloadIfRequired(
         var epubInfo = await UpdateEpubInfoAsync(EpubInfo.Parse(path, !IsKePub(extension)), calibreLibrary, forcedSeries, forcedSets, authors, series, sets, programLogger, cancellationToken).ConfigureAwait(false);
         if (await calibreLibrary.AddOrUpdateAsync(epubInfo, maxTimeOffset, cancellationToken).ConfigureAwait(false))
         {
-            programLogger.LogDebug("Deleting, {Title} - {Authors} - {Extension}", epubInfo.Title, string.Join("; ", epubInfo.Authors), epubInfo.Path.Extension.TrimStart('.'));
+            if (programLogger.IsEnabled(LogLevel.Debug))
+            {
+                programLogger.LogDebug("Deleting, {Title} - {Authors} - {Extension}", epubInfo.Title, string.Join("; ", epubInfo.Authors), epubInfo.Path.Extension.TrimStart('.'));
+            }
+
             epubInfo.Path.Delete();
         }
 
@@ -712,7 +740,11 @@ static async Task DownloadIfRequired(
             var fullPath = Path.GetFullPath(Path.Combine(path, GetHashedName(fileName)));
             if (!File.Exists(fullPath))
             {
-                logger.LogInformation("Downloading book {FileName}", fileName);
+                if (logger.IsEnabled(LogLevel.Information))
+                {
+                    logger.LogInformation("Downloading book {FileName}", fileName);
+                }
+
                 try
                 {
                     await uri.DownloadAsFileAsync(fullPath, overwrite: false, httpClientFactory, cancellationToken).ConfigureAwait(false);
@@ -746,11 +778,12 @@ static IEnumerable<System.Text.RegularExpressions.Regex> GetRegexFromFile(FileIn
         ? ReadFromFile(input.FullName)
         : [];
 
-    IEnumerable<System.Text.RegularExpressions.Regex> ReadFromFile(string path)
+    static ICollection<System.Text.RegularExpressions.Regex> ReadFromFile(string path)
     {
-        return [.. File
+        var lines = File
             .ReadLines(path)
-            .Select(line => new System.Text.RegularExpressions.Regex(line, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)))];
+            .Select(line => new System.Text.RegularExpressions.Regex(line, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)));
+        return [.. lines];
     }
 }
 
@@ -868,11 +901,11 @@ internal sealed partial class Program
     }
 
     [System.Text.RegularExpressions.GeneratedRegex("/ebooks/(?<author>[-a-z0-9]+)/(?<book>[-a-z0-9]+)", System.Text.RegularExpressions.RegexOptions.ExplicitCapture, 1000)]
-    private static partial System.Text.RegularExpressions.Regex BookRegex();
+    private static partial System.Text.RegularExpressions.Regex BookRegex { get; }
 
     [System.Text.RegularExpressions.GeneratedRegex("/ebooks/(?<author>[-a-z0-9]+)", System.Text.RegularExpressions.RegexOptions.ExplicitCapture, 1000)]
-    private static partial System.Text.RegularExpressions.Regex AuthorRegex();
+    private static partial System.Text.RegularExpressions.Regex AuthorRegex { get; }
 
     [System.Text.RegularExpressions.GeneratedRegex("/collections/(?<collection>[-a-z0-9]+)", System.Text.RegularExpressions.RegexOptions.ExplicitCapture, 1000)]
-    private static partial System.Text.RegularExpressions.Regex CollectionsRegex();
+    private static partial System.Text.RegularExpressions.Regex CollectionsRegex { get; }
 }

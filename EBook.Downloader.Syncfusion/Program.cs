@@ -12,35 +12,40 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Serilog;
 
-var coverOption = new CliOption<bool>("-c", "--cover") { Description = "Download covers" };
+var coverOption = new Option<bool>("-c", "--cover") { Description = "Download covers" };
 
-var rootCommand = new CliRootCommand("Syncfusion EBook Updater")
+var rootCommand = new RootCommand("Syncfusion EBook Updater")
 {
     EBook.Downloader.CommandLine.LibraryPathArgument,
     EBook.Downloader.CommandLine.UseContentServerOption,
     coverOption,
 };
 
-rootCommand.SetAction((parseResult, cancellationToken) => Process(parseResult.GetHost(), parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument)!, parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption), parseResult.GetValue(coverOption), cancellationToken));
+rootCommand.SetAction((parseResult, cancellationToken) => Process(ThrowIfNull(parseResult.GetHost()), parseResult.GetValue(EBook.Downloader.CommandLine.LibraryPathArgument)!, parseResult.GetValue(EBook.Downloader.CommandLine.UseContentServerOption), parseResult.GetValue(coverOption), cancellationToken));
 
-var configuration = new CliConfiguration(rootCommand)
+return await rootCommand
     .UseHost(
         Host.CreateDefaultBuilder,
-        configureHost =>
+        static (__, configureHost) =>
         {
             _ = configureHost
-                .UseSerilog((_, loggerConfiguration) => loggerConfiguration
+                .UseSerilog(static (_, loggerConfiguration) => loggerConfiguration
                     .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] <{ThreadId:00}> {Message:lj}{NewLine}{Exception}", formatProvider: System.Globalization.CultureInfo.CurrentCulture)
                     .Filter.ByExcluding(Serilog.Filters.Matching.FromSource(typeof(HttpClient).FullName ?? string.Empty))
                     .Enrich.WithThreadId());
             _ = configureHost
-                .ConfigureServices(services => services.AddHttpClient(string.Empty)
-                    .Services.Configure<InvocationLifetimeOptions>(options => options.SuppressStatusMessages = true));
-        });
-
-return await configuration
-    .InvokeAsync([.. args.Select(Environment.ExpandEnvironmentVariables)])
+                .ConfigureServices(static services => services.AddHttpClient(string.Empty)
+                    .Services.Configure<InvocationLifetimeOptions>(static options => options.SuppressStatusMessages = true));
+        })
+    .Parse([.. args.Select(Environment.ExpandEnvironmentVariables)])
+    .InvokeAsync()
     .ConfigureAwait(false);
+
+static T ThrowIfNull<T>(T? value)
+{
+    ArgumentNullException.ThrowIfNull(value);
+    return value;
+}
 
 static async Task Process(
     IHost host,

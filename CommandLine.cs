@@ -14,10 +14,10 @@ internal static class CommandLine
     /// <summary>
     /// Gets the library path argument.
     /// </summary>
-    public static CliArgument<DirectoryInfo> LibraryPathArgument { get; } = new CliArgument<DirectoryInfo>("CALIBRE-LIBRARY-PATH") { Description = "The path to the directory containing the calibre library", Arity = ArgumentArity.ExactlyOne }.AcceptExistingOnly();
+    public static Argument<DirectoryInfo> LibraryPathArgument { get; } = new Argument<DirectoryInfo>("CALIBRE-LIBRARY-PATH") { Description = "The path to the directory containing the calibre library", Arity = ArgumentArity.ExactlyOne }.AcceptExistingOnly();
 
     /// <summary>
     /// Gets the use content server argument.
     /// </summary>
-    public static CliOption<bool> UseContentServerOption { get; } = new("-s", "--use-content-server") { Description = "Whether to use the content server or not", Recursive = true };
+    public static Option<bool> UseContentServerOption { get; } = new("-s", "--use-content-server") { Description = "Whether to use the content server or not", Recursive = true };
 }

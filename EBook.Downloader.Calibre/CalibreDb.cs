@@ -139,6 +139,7 @@ public class CalibreDb
             return default;
         }
 
+#pragma warning disable S2139 // Exceptions should be either logged or rethrown but not both
         try
         {
             return System.Text.Json.JsonDocument.Parse(json);
@@ -148,6 +149,7 @@ public class CalibreDb
             this.logger.LogError(ex, "{JSON}", json);
             throw;
         }
+#pragma warning restore S2139 // Exceptions should be either logged or rethrown but not both
     }
 
     /// <summary>
@@ -466,20 +468,54 @@ public class CalibreDb
 
                 CleanValues(values);
 
-                yield return Enum.TryParse<CategoryType>(values[0]?.Trim('#'), ignoreCase: true, out var categoryType)
-                    && values[1] is { } tagName
-                    && int.TryParse(values[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count)
-                    && float.TryParse(values[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var rating)
-                    ? new Category(
-                        categoryType,
-                        tagName,
-                        count,
-                        rating)
-                    : throw new InvalidOperationException($"Failed to extract category from {string.Join(Pipe, values)}");
+                if (!TryCreateCategory(values, out var category))
+                {
+                    throw new InvalidOperationException($"Failed to extract category from {string.Join(Pipe, values)}");
+                }
+
+#if NETSTANDARD2_0
+                yield return category!;
+#else
+                yield return category;
+#endif
                 values = default;
             }
 
             resetEvent.Reset();
+
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_0_OR_GREATER
+            static bool TryCreateCategory(IList<string> values, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Category? category)
+#else
+            static bool TryCreateCategory(IList<string> values, out Category? category)
+#endif
+            {
+                if (!Enum.TryParse<CategoryType>(values[0]?.Trim('#'), ignoreCase: true, out var categoryType))
+                {
+                    category = default;
+                    return false;
+                }
+
+                if (values[1] is not { } tagName)
+                {
+                    category = default;
+                    return false;
+                }
+
+                if (!int.TryParse(values[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count))
+                {
+                    category = default;
+                    return false;
+                }
+
+                if (!float.TryParse(values[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var rating))
+                {
+                    category = default;
+                    return false;
+                }
+
+                category = new Category(categoryType, tagName, count, rating);
+                return true;
+            }
         }
         while (!end);
 
@@ -629,13 +665,12 @@ public class CalibreDb
         return line.Trim();
     }
 
-    private static string? QuoteIfRequired(string? value) => value is not null
+    private static string? QuoteIfRequired(string? value) =>
 #if NETSTANDARD2_0
-        && value.Contains(' ')
+        value?.Contains(' ') is true ? $"\"{value}\"" : value;
 #else
-        && value.Contains(' ', StringComparison.Ordinal)
+        value?.Contains(' ', StringComparison.Ordinal) is true ? $"\"{value}\"" : value;
 #endif
-        ? string.Concat("\"", value, "\"") : value;
 
     private static string[] ProcessStrings(string value, char delimiter, bool combining)
     {
@@ -677,7 +712,7 @@ public class CalibreDb
 
         returnArray[returnIndex] =
 #if NETSTANDARD2_0
-            value.Substring(lastIndex, value.Length - lastIndex);
+            value.Substring(lastIndex);
 #else
             value[lastIndex..];
 #endif
@@ -770,7 +805,10 @@ public class CalibreDb
             ? this.ContentServer.ToString()
             : "\"" + this.Path + "\"";
         var fullArguments = $"{command} --with-library {path} {arguments}";
-        this.logger.LogDebug("CommandLine: {Arguments}", fullArguments);
+        if (this.logger.IsEnabled(LogLevel.Debug))
+        {
+            this.logger.LogDebug("CommandLine: {Arguments}", fullArguments);
+        }
 
         var processStartInfo = new System.Diagnostics.ProcessStartInfo(this.calibreDbPath, fullArguments)
         {
@@ -795,7 +833,10 @@ public class CalibreDb
                 }
                 else
                 {
-                    this.logger.LogInformation(0, "{Data}", data);
+                    if (this.logger.IsEnabled(LogLevel.Information))
+                    {
+                        this.logger.LogInformation(0, "{Data}", data);
+                    }
                 }
             }
         };

@@ -51,7 +51,7 @@ public static class ExtensionMethods
             ? uri
             : default;
 
-        static async Task<DateTimeOffset?> GetDateTimeOffsetAsync(Uri uri, HttpClient client, Microsoft.Extensions.Logging.ILogger logger, CancellationToken cancellationToken)
+        static async Task<DateTimeOffset?> GetDateTimeOffsetAsync(Uri uri, HttpClient client, ILogger logger, CancellationToken cancellationToken)
         {
             using var request = new HttpRequestMessage(HttpMethod.Head, uri);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
@@ -60,7 +60,11 @@ public static class ExtensionMethods
                 return response.Content.Headers.LastModified;
             }
 
-            logger.LogDebug("HEAD request to \"{Uri}\" returned status code {StatusCode}.", uri, response.StatusCode);
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug("HEAD request to \"{Uri}\" returned status code {StatusCode}.", uri, response.StatusCode);
+            }
+
             return default;
         }
     }

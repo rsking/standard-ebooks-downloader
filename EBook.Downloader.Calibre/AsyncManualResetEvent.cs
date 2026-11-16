@@ -7,7 +7,7 @@ namespace EBook.Downloader.Calibre;
 /// <summary>
 /// Async manual reset event.
 /// </summary>
-internal class AsyncManualResetEvent
+internal sealed class AsyncManualResetEvent
 {
     /* Inspiration from https://devblogs.microsoft.com/pfxteam/building-async-coordination-primitives-part-1-asyncmanualresetevent/ and the .net implementation of SemaphoreSlim */
 

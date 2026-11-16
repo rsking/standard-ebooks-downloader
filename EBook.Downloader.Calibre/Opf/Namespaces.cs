@@ -4,6 +4,8 @@
 
 namespace EBook.Downloader.Calibre.Opf;
 
+#pragma warning disable S5332
+
 /// <summary>
 /// XML name spaces.
 /// </summary>
