@@ -39,7 +39,7 @@ public record class CalibreBook
         if (element.TryGetProperty("identifiers", out var identifiers))
         {
             this.Identifiers = GetItems(identifiers).
-                ToDictionary<KeyValuePair<string, System.Text.Json.JsonElement>, string, object>(
+                ToDictionary<KeyValuePair<string, System.Text.Json.JsonElement>, string, object?>(
                     kvp => kvp.Key,
                     kvp =>
                     {
@@ -91,7 +91,7 @@ public record class CalibreBook
     /// <summary>
     /// Gets the identifiers.
     /// </summary>
-    public IReadOnlyDictionary<string, object> Identifiers { get; init; } = System.Collections.Immutable.ImmutableDictionary<string, object>.Empty;
+    public IReadOnlyDictionary<string, object?> Identifiers { get; init; } = System.Collections.Immutable.ImmutableDictionary<string, object?>.Empty;
 
     /// <summary>
     /// Gets the Path.

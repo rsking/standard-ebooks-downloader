@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>netstandard2.0</TargetFramework>
+    <TargetFrameworks>net5.0;netstandard2.0</TargetFrameworks>
     <NoWarn>$(NoWarn);CA1303</NoWarn>
   </PropertyGroup>
 
@@ -11,9 +11,9 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="Microsoft.Data.Sqlite" VersionOverride="2.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" VersionOverride="2.1.0" />
     <PackageReference Include="Microsoft.Extensions.Http" VersionOverride="2.1.0" />
-    <PackageReference Include="System.Collections.Immutable" VersionOverride="1.2.0" />
+    <PackageReference Include="System.Collections.Immutable" VersionOverride="7.0.0" />
     <PackageReference Include="Lucene.Net.Analysis.Common" VersionOverride="4.8.0-beta00005" />
   </ItemGroup>
 

@@ -196,6 +196,16 @@ public class CalibreLibrary : IDisposable
 
                     // access the destination file first
                     var bytes = new byte[ushort.MaxValue];
+#if NET5_0_OR_GREATER
+                    var stream = File.OpenRead(fullPath);
+                    await using (stream.ConfigureAwait(false))
+                    {
+                        while (await stream.ReadAsync(bytes.AsMemory(), cancellationToken).ConfigureAwait(false) == bytes.Length)
+                        {
+                            // just loop through
+                        }
+                    }
+#else
                     using (var stream = File.OpenRead(fullPath))
                     {
                         while (await stream.ReadAsync(bytes, 0, bytes.Length, cancellationToken).ConfigureAwait(false) == bytes.Length)
@@ -203,6 +213,7 @@ public class CalibreLibrary : IDisposable
                             // just loop through
                         }
                     }
+#endif
 
                     _ = info.Path.CopyTo(fullPath, overwrite: true);
                 }
@@ -229,9 +240,21 @@ public class CalibreLibrary : IDisposable
                     if (zipFile.Entries.FirstOrDefault(entry => string.Equals(entry.Name, "cover.svg", StringComparison.Ordinal)) is { } coverEntry)
                     {
                         coverFile = System.IO.Path.GetRandomFileName();
+#if NET5_0_OR_GREATER
+                        var zipStream = coverEntry.Open();
+                        await using (zipStream.ConfigureAwait(false))
+                        {
+                            var fileStream = File.OpenWrite(coverFile);
+                            await using (fileStream.ConfigureAwait(false))
+                            {
+                                await zipStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+                            }
+                        }
+#else
                         using var zipStream = coverEntry.Open();
                         using var fileStream = File.OpenWrite(coverFile);
                         await zipStream.CopyToAsync(fileStream).ConfigureAwait(false);
+#endif
                     }
                 }
 
@@ -373,18 +396,18 @@ public class CalibreLibrary : IDisposable
                 yield return new FieldToUpdate("title", title);
             }
 
-            static IEnumerable<FieldToUpdate> UpdateIdentifiers(IReadOnlyDictionary<string, object> identifiers, IReadOnlyDictionary<string, object> currentIdentifiers)
+            static IEnumerable<FieldToUpdate> UpdateIdentifiers(IReadOnlyDictionary<string, object?> identifiers, IReadOnlyDictionary<string, object?> currentIdentifiers)
             {
                 if (!Same(identifiers, currentIdentifiers))
                 {
                     yield return new FieldToUpdate("identifiers", string.Join(",", identifiers.Select(id => $"{id.Key}:{id.Value}")));
                 }
 
-                static bool Same(IReadOnlyDictionary<string, object> first, IReadOnlyDictionary<string, object> second)
+                static bool Same(IReadOnlyDictionary<string, object?> first, IReadOnlyDictionary<string, object?> second)
                 {
                     foreach (var item in first)
                     {
-                        if (!second.TryGetValue(item.Key, out var value) || !item.Value.Equals(value))
+                        if (!second.TryGetValue(item.Key, out var value) || !ItemEquals(item.Value, value))
                         {
                             return false;
                         }
@@ -392,13 +415,23 @@ public class CalibreLibrary : IDisposable
 
                     foreach (var item in second)
                     {
-                        if (!first.TryGetValue(item.Key, out var value) || !item.Value.Equals(value))
+                        if (!first.TryGetValue(item.Key, out var value) || !ItemEquals(item.Value, value))
                         {
                             return false;
                         }
                     }
 
                     return true;
+
+                    static bool ItemEquals(object? first, object? second)
+                    {
+                        return (first, second) switch
+                        {
+                            (null, null) => true,
+                            (null, not null) or (not null, null) => false,
+                            (var f, var s) => f.Equals(s),
+                        };
+                    }
                 }
             }
 
@@ -706,7 +739,7 @@ public class CalibreLibrary : IDisposable
         }
     }
 
-    private static bool CheckIdentifier(System.Text.Json.JsonElement element, Calibre.Identifier identifier) => element.GetProperty("identifiers").GetProperty(identifier.Name).ToString()?.Equals(identifier.Value.ToString(), StringComparison.Ordinal) == true;
+    private static bool CheckIdentifier(System.Text.Json.JsonElement element, Calibre.Identifier identifier) => element.GetProperty("identifiers").GetProperty(identifier.Name).ToString()?.Equals(identifier.Value?.ToString(), StringComparison.Ordinal) == true;
 
     private static string? SanitiseHtml(string? html) => html is null ? null : Parser.ParseDocument(html).Body?.FirstChild?.Minify();
 
@@ -893,7 +926,7 @@ public class CalibreLibrary : IDisposable
 
         static string GetCurrentTitle(System.Text.Json.JsonElement json)
         {
-            return json.GetProperty("title").GetString();
+            return json.GetProperty("title").GetString() ?? throw new InvalidOperationException();
         }
 
         static string? GetCurrentSubtitle(System.Text.Json.JsonElement json)

@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Altemiq.CommandLine.Hosting" />
     <PackageReference Include="ChronicNetCore" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" />
     <PackageReference Include="NeoSmart.Caching.Sqlite.AspNetCore" />
     <PackageReference Include="Serilog.AspNetCore" />

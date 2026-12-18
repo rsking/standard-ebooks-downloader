@@ -217,75 +217,72 @@ static async Task Download(
     var atomUri = new Uri(AtomUrl);
     var atom = await GetAtomAsync(host.Services.GetRequiredService<IDistributedCache>(), httpClientFactory, atomUri, cancellationToken).ConfigureAwait(false);
     using var calibreLibrary = new CalibreLibrary(calibreDb, host.Services.GetRequiredService<ILogger<CalibreLibrary>>());
-    await Parallel.ForEachAsync(
-        atom.Feed.Items
-            .Where(item => item.LastUpdatedTime > sentinelDateTimeOffset)
-            .OrderBy(item => item.LastUpdatedTime),
-        cancellationToken,
-        async (item, token) =>
+    foreach (var item in atom.Feed.Items
+        .Where(item => item.LastUpdatedTime > sentinelDateTimeOffset)
+        .OrderBy(item => item.LastUpdatedTime))
+    {
+        // get the name, etc
+        var name = string.Join(" & ", item.Authors.Select(author => author.Name));
+        if (programLogger.IsEnabled(LogLevel.Information))
         {
-            // get the name, etc
-            var name = string.Join(" & ", item.Authors.Select(author => author.Name));
-            if (programLogger.IsEnabled(LogLevel.Information))
+            programLogger.LogInformation("Processing book {Title} - {Name} for {Date}", item.Title.Text, name, item.LastUpdatedTime);
+        }
+
+        using var bookScope = programLogger.BeginScope("{Title} - {Name} - {Date}", item.Title.Text, name, item.LastUpdatedTime);
+        foreach (var uri in item.Links
+            .Where(IsValidEBook)
+            .Select(AbsoluteUri))
+        {
+            // get the date time
+            var extension = uri.GetExtension();
+
+            var lastWriteTimeUtc = await GetLastWriteTimeFromItem(
+                programLogger,
+                item,
+                calibreLibrary,
+                name,
+                extension,
+                maxTimeOffset,
+                cancellationToken).ConfigureAwait(false);
+
+            await DownloadIfRequired(
+                programLogger,
+                calibreLibrary,
+                httpClientFactory,
+                uri,
+                lastWriteTimeUtc,
+                outputPath,
+                extension,
+                forcedSeriesEnumerable,
+                forcedSetsEnumerable,
+                authors,
+                series,
+                sets,
+                maxTimeOffset,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        lock (sentinelLock)
+        {
+            // update the sentinel time
+            var i = 0;
+            while (true)
             {
-                programLogger.LogInformation("Processing book {Title} - {Name} for {Date}", item.Title.Text, name, item.LastUpdatedTime);
-            }
-
-            using var bookScope = programLogger.BeginScope("{Title} - {Name} - {Date}", item.Title.Text, name, item.LastUpdatedTime);
-            foreach (var uri in item.Links
-                .Where(IsValidEBook)
-                .Select(AbsoluteUri))
-            {
-                // get the date time
-                var extension = uri.GetExtension();
-
-                var lastWriteTimeUtc = await GetLastWriteTimeFromItem(
-                    programLogger,
-                    item,
-                    calibreLibrary,
-                    name,
-                    extension,
-                    maxTimeOffset,
-                    token).ConfigureAwait(false);
-
-                await DownloadIfRequired(
-                    programLogger,
-                    calibreLibrary,
-                    httpClientFactory,
-                    uri,
-                    lastWriteTimeUtc,
-                    outputPath,
-                    extension,
-                    forcedSeriesEnumerable,
-                    forcedSetsEnumerable,
-                    authors,
-                    series,
-                    sets,
-                    maxTimeOffset,
-                    token).ConfigureAwait(false);
-            }
-
-            lock (sentinelLock)
-            {
-                // update the sentinel time
-                var i = 0;
-                while (true)
+                i++;
+                try
                 {
-                    i++;
-                    try
-                    {
-                        File.SetLastWriteTimeUtc(sentinelPath, item.LastUpdatedTime.UtcDateTime);
-                        break;
-                    }
-                    catch (IOException) when (i != SentinelRetryCount)
-                    {
-                        // this is below our retry count
-                    }
-
-                    Thread.Sleep(SentinelRetryWait);
+                    File.SetLastWriteTimeUtc(sentinelPath, item.LastUpdatedTime.UtcDateTime);
+                    break;
                 }
+                catch (IOException) when (i != SentinelRetryCount)
+                {
+                    // this is below our retry count
+                }
+
+                Thread.Sleep(SentinelRetryWait);
             }
-        }).ConfigureAwait(false);
+        }
+    }
 
     static bool IsValidEBook(System.ServiceModel.Syndication.SyndicationLink link)
     {
@@ -678,46 +675,19 @@ static async Task DownloadIfRequired(
     int maxTimeOffset,
     CancellationToken cancellationToken)
 {
-    uri = AddQuery(uri);
+    var client = httpClientFactory.CreateClient("header");
+    uri = await GetRedirectAsync(AddQuery(uri), client, cancellationToken).ConfigureAwait(false);
     var actualUri = await uri.ShouldDownloadAsync(
         lastWriteTimeUtc,
         programLogger,
-        httpClientFactory,
-        url =>
-        {
-            var uriString = url.ToString();
-            var baseUri = uriString[..(uriString.LastIndexOf('/', StringComparison.OrdinalIgnoreCase) + 1)];
-
-            var split = GetFileNameWithoutExtension(uriString).Split('_');
-            var number = Math.Max(split.Length - 1, 2);
-            split = split[..number];
-            var fileName = string.Join('_', split.Take(number));
-
-            return AddQuery(new Uri(baseUri + fileName + GetExtension(uriString)));
-
-            static string GetFileNameWithoutExtension(string path)
-            {
-                var fileName = GetFileName(path);
-                return fileName[..fileName.IndexOf('.', StringComparison.OrdinalIgnoreCase)];
-            }
-
-            static string GetExtension(string path)
-            {
-                var fileName = GetFileName(path);
-                return fileName[fileName.IndexOf('.', StringComparison.OrdinalIgnoreCase)..];
-            }
-
-            static string GetFileName(string path)
-            {
-                return path[(path.LastIndexOf('/', StringComparison.Ordinal) + 1)..];
-            }
-        },
+        client,
+        ModifyUriAsync,
         cancellationToken).ConfigureAwait(false);
 
     if (actualUri is not null)
     {
         // download this
-        if (await DownloadBookAsync(actualUri, outputPath.FullName, programLogger, httpClientFactory, cancellationToken).ConfigureAwait(false) is not { } path)
+        if (await DownloadBookAsync(actualUri, outputPath.FullName, programLogger, client, cancellationToken).ConfigureAwait(false) is not { } path)
         {
             return;
         }
@@ -733,7 +703,7 @@ static async Task DownloadIfRequired(
             epubInfo.Path.Delete();
         }
 
-        static async Task<string?> DownloadBookAsync(Uri uri, string path, Microsoft.Extensions.Logging.ILogger logger, IHttpClientFactory httpClientFactory, CancellationToken cancellationToken)
+        static async Task<string?> DownloadBookAsync(Uri uri, string path, Microsoft.Extensions.Logging.ILogger logger, HttpClient client, CancellationToken cancellationToken)
         {
             // create the file name
             var fileName = uri.GetFileName();
@@ -747,7 +717,7 @@ static async Task DownloadIfRequired(
 
                 try
                 {
-                    await uri.DownloadAsFileAsync(fullPath, overwrite: false, httpClientFactory, cancellationToken).ConfigureAwait(false);
+                    await uri.DownloadAsFileAsync(fullPath, overwrite: false, client, cancellationToken).ConfigureAwait(false);
                 }
                 catch (HttpRequestException ex)
                 {
@@ -763,6 +733,58 @@ static async Task DownloadIfRequired(
                 return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:X}", StringComparer.Ordinal.GetHashCode(fileName)) + Path.GetExtension(fileName);
             }
         }
+    }
+
+    static async Task<Uri> ModifyUriAsync(Uri url, HttpClient client, CancellationToken cancellationToken)
+    {
+        var uriString = url.ToString();
+        var baseUri = uriString[..(uriString.LastIndexOf('/', StringComparison.OrdinalIgnoreCase) + 1)];
+
+        var split = GetFileNameWithoutExtension(uriString).Split('_');
+        var number = Math.Max(split.Length - 1, 2);
+        split = split[..number];
+        var fileName = string.Join('_', split.Take(number));
+
+        return await GetRedirectAsync(AddQuery(new Uri(baseUri + fileName + GetExtension(uriString))), client, cancellationToken).ConfigureAwait(false);
+
+        static string GetFileNameWithoutExtension(string path)
+        {
+            var fileName = GetFileName(path);
+            return fileName[..fileName.IndexOf('.', StringComparison.OrdinalIgnoreCase)];
+        }
+
+        static string GetExtension(string path)
+        {
+            var fileName = GetFileName(path);
+            return fileName[fileName.IndexOf('.', StringComparison.OrdinalIgnoreCase)..];
+        }
+
+        static string GetFileName(string path)
+        {
+            return path[(path.LastIndexOf('/', StringComparison.Ordinal) + 1)..];
+        }
+    }
+
+    static async Task<Uri> GetRedirectAsync(Uri uri, HttpClient client, CancellationToken cancellationToken)
+    {
+        var xml = await uri.DownloadAsStringAsync(client, cancellationToken).ConfigureAwait(false);
+
+        // Create a new context for evaluating webpages with the given config
+        var context = BrowsingContext.New(Configuration.Default);
+
+        var document = await context.OpenAsync(res => res.Address(uri).Content(xml), cancellationToken).ConfigureAwait(false);
+
+        return document.Head?
+            .QuerySelectorAll("meta")
+            .Where(static m => string.Equals(m.Attributes["http-equiv"]?.TextContent, "refresh", StringComparison.OrdinalIgnoreCase))
+            .Select(static m => m.Attributes["content"]?.TextContent)
+            .Where(static c => c is not null)
+            .Select(c =>
+            {
+                var index = c!.IndexOf("url=", StringComparison.OrdinalIgnoreCase);
+                return new Uri(uri, c[(index + 4)..]);
+            })
+            .FirstOrDefault() ?? uri;
     }
 
     static Uri AddQuery(Uri uri)

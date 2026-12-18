@@ -46,7 +46,7 @@ public record class EpubInfo
     /// <summary>
     /// Gets the identifiers.
     /// </summary>
-    public IReadOnlyDictionary<string, object> Identifiers { get; init; } = System.Collections.Immutable.ImmutableDictionary<string, object>.Empty;
+    public IReadOnlyDictionary<string, object?> Identifiers { get; init; } = System.Collections.Immutable.ImmutableDictionary<string, object?>.Empty;
 
     /// <summary>
     /// Gets the description.
@@ -81,9 +81,9 @@ public record class EpubInfo
 
         var manager = CreateNamespaceManager(document);
 
-        var title = document.SelectSingleNode("/x:package/x:metadata/dc:title[@id='title']", manager).InnerText;
+        var title = GetOrThrow(document.SelectSingleNode("/x:package/x:metadata/dc:title[@id='title']", manager));
         var subtitle = document.SelectSingleNode("/x:package/x:metadata/dc:title[@id='subtitle']", manager)?.InnerText;
-        var date = DateTimeOffset.Parse(document.SelectSingleNode("/x:package/x:metadata/dc:date", manager).InnerText, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None);
+        var date = DateTimeOffset.Parse(GetOrThrow(document.SelectSingleNode("/x:package/x:metadata/dc:date", manager)), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None);
         var publishers = GetPublishers(document, manager);
         var authors = GetAuthors(document, manager);
         var tags = GetTags(document, manager);
@@ -109,13 +109,22 @@ public record class EpubInfo
             Path = new FileInfo(path),
         };
 
+        static string GetOrThrow(System.Xml.XmlNode? node)
+        {
+            return node?.InnerText ?? throw new InvalidOperationException();
+        }
+
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S1075:URIs should not be hardcoded", Justification = "These are XML namespaces")]
         static System.Xml.XmlNamespaceManager CreateNamespaceManager(System.Xml.XmlDocument document)
         {
             var manager = new System.Xml.XmlNamespaceManager(document.NameTable);
             manager.AddNamespace(string.Empty, "http://www.idpf.org/2007/opf");
             manager.AddNamespace("dc", "http://purl.org/dc/elements/1.1/");
-            manager.AddNamespace("x", document.DocumentElement.NamespaceURI);
+            if (document.DocumentElement is { NamespaceURI: { } namespaceUri })
+            {
+                manager.AddNamespace("x", namespaceUri);
+            }
+
             return manager;
         }
 
@@ -161,7 +170,7 @@ public record class EpubInfo
             }
         }
 
-        static IEnumerable<(string Key, object Value)> GetIdentifiers(System.Xml.XmlDocument document, System.Xml.XmlNamespaceManager manager)
+        static IEnumerable<(string Key, object? Value)> GetIdentifiers(System.Xml.XmlDocument document, System.Xml.XmlNamespaceManager manager)
         {
             if (document.SelectSingleNode("/x:package/x:metadata/dc:identifier[@id='uid']", manager) is { } identifier)
             {
@@ -197,18 +206,18 @@ public record class EpubInfo
             {
                 foreach (var node in nodes.OfType<System.Xml.XmlNode>())
                 {
-                    var id = node.Attributes["id"].Value;
+                    var id = node.Attributes?["id"] ?? throw new InvalidOperationException("Failed to get the ID attribute");
                     var name = node.InnerText;
 
-                    var collectionType = document.SelectSingleNode($"/x:package/x:metadata/x:meta[@refines='#{id}' and @property='collection-type']", manager) is { InnerText: { } collectionInnerText }
+                    var collectionType = document.SelectSingleNode($"/x:package/x:metadata/x:meta[@refines='#{id.Value}' and @property='collection-type']", manager) is { InnerText: { } collectionInnerText }
                         ? (EpubCollectionType)Enum.Parse(typeof(EpubCollectionType), collectionInnerText, ignoreCase: true)
                         : EpubCollectionType.None;
 
-                    var groupPosition = document.SelectSingleNode($"/x:package/x:metadata/x:meta[@refines='#{id}' and @property='group-position']", manager) is { InnerText: { } groupInnerText }
+                    var groupPosition = document.SelectSingleNode($"/x:package/x:metadata/x:meta[@refines='#{id.Value}' and @property='group-position']", manager) is { InnerText: { } groupInnerText }
                         ? int.Parse(groupInnerText, System.Globalization.CultureInfo.InvariantCulture)
                         : 0;
 
-                    yield return new EpubCollection(id, name, collectionType, groupPosition);
+                    yield return new EpubCollection(id.Value, name, collectionType, groupPosition);
                 }
             }
         }
@@ -216,7 +225,7 @@ public record class EpubInfo
         static string GetContents(string path)
         {
             using var zip = System.IO.Compression.ZipFile.OpenRead(path);
-            var content = zip.GetEntry("epub/content.opf");
+            var content = zip.GetEntry("epub/content.opf") ?? throw new InvalidOperationException("Failed to get epub/content.opf");
 
             using var stream = content.Open();
             using var reader = new StreamReader(stream);

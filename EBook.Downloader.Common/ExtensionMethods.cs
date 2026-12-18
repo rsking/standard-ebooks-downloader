@@ -19,24 +19,17 @@ public static class ExtensionMethods
     /// <param name="uri">The uri to check.</param>
     /// <param name="dateTime">The last modified date time.</param>
     /// <param name="logger">The logger.</param>
-    /// <param name="clientFactory">The client factory.</param>
+    /// <param name="client">The client.</param>
     /// <param name="modifier">The URI modifier.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>Returns the download URI if the last modified date does not match; otherwise <see langword="null"/>.</returns>
-    public static async Task<Uri?> ShouldDownloadAsync(this Uri uri, DateTime dateTime, ILogger logger, IHttpClientFactory? clientFactory = default, Func<Uri, Uri>? modifier = default, CancellationToken cancellationToken = default)
+    public static async Task<Uri?> ShouldDownloadAsync(this Uri uri, DateTime dateTime, ILogger logger, HttpClient client, Func<Uri, HttpClient, CancellationToken, Task<Uri>>? modifier = default, CancellationToken cancellationToken = default)
     {
-        using var handler = clientFactory is null
-            ? new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.None }
-            : default(HttpMessageHandler);
-        using var client = handler is null && clientFactory is not null
-            ? clientFactory.CreateClient("header")
-            : new HttpClient(handler);
-
         var lastModified = await GetDateTimeOffsetAsync(uri, client, logger, cancellationToken).ConfigureAwait(false);
         if (!lastModified.HasValue && modifier is not null)
         {
             Uri updated;
-            while ((updated = modifier(uri)) != uri)
+            while ((updated = await modifier(uri, client, cancellationToken).ConfigureAwait(false)) != uri)
             {
                 uri = updated;
                 lastModified = await GetDateTimeOffsetAsync(uri, client, logger, cancellationToken).ConfigureAwait(false);
@@ -75,13 +68,12 @@ public static class ExtensionMethods
     /// <param name="uri">The uri to download.</param>
     /// <param name="fileName">The file name to download to.</param>
     /// <param name="overwrite">Set to true to overwrite.</param>
-    /// <param name="clientFactory">The client factory.</param>
+    /// <param name="client">The client.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The task to download the file.</returns>
-    public static async Task DownloadAsFileAsync(this Uri uri, string fileName, bool overwrite, IHttpClientFactory? clientFactory = null, CancellationToken cancellationToken = default)
+    public static async Task DownloadAsFileAsync(this Uri uri, string fileName, bool overwrite, HttpClient client, CancellationToken cancellationToken = default)
     {
-        using var disposable = new HttpClientDisposable(clientFactory);
-        using var response = await disposable.Client.GetAsync(uri, cancellationToken).ConfigureAwait(false);
+        using var response = await client.GetAsync(uri, cancellationToken).ConfigureAwait(false);
         _ = response.EnsureSuccessStatusCode();
         await response.Content.ReadAsFileAsync(fileName, overwrite, cancellationToken).ConfigureAwait(false);
     }
@@ -90,14 +82,17 @@ public static class ExtensionMethods
     /// Downloads the specified <see cref="Uri" /> as a string.
     /// </summary>
     /// <param name="uri">The uri to download.</param>
-    /// <param name="clientFactory">The client factory.</param>
+    /// <param name="client">The client.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The task to download the string.</returns>
-    public static async Task<string> DownloadAsStringAsync(this Uri uri, IHttpClientFactory? clientFactory = null, CancellationToken cancellationToken = default)
+    public static async Task<string> DownloadAsStringAsync(this Uri uri, HttpClient client, CancellationToken cancellationToken = default)
     {
-        using var disposable = new HttpClientDisposable(clientFactory);
-        var value = await disposable.Client.GetStringAsync(uri).ConfigureAwait(false);
+#if NET5_0_OR_GREATER
+        var value = await client.GetStringAsync(uri, cancellationToken).ConfigureAwait(false);
+#else
+        var value = await client.GetStringAsync(uri).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+#endif
         return value;
     }
 
@@ -146,7 +141,14 @@ public static class ExtensionMethods
         {
             fileStream = new FileStream(pathName, FileMode.Create, FileAccess.Write, FileShare.None);
 
-            await content.CopyToAsync(fileStream).ContinueWith(
+            var task =
+#if NET5_0_OR_GREATER
+                content.CopyToAsync(fileStream, cancellationToken);
+#else
+                content.CopyToAsync(fileStream);
+#endif
+            await task
+                .ContinueWith(
                 _ =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -161,39 +163,27 @@ public static class ExtensionMethods
                 CancellationToken.None,
                 TaskContinuationOptions.None,
                 TaskScheduler.Default).ConfigureAwait(false);
-
-            fileStream.Dispose();
         }
         catch
         {
             fileStream?.Close();
-            DeleteFile();
-            throw;
-        }
-
-        void DeleteFile()
-        {
             if (File.Exists(fileName))
             {
                 File.Delete(fileName);
             }
+
+            throw;
         }
-    }
-
-    private sealed class HttpClientDisposable(IHttpClientFactory? factory) : IDisposable
-    {
-        private HttpClient? client;
-
-        public HttpClient Client => this.client ??= this.CreateHttpClient();
-
-        public void Dispose()
+        finally
         {
-            if (factory is null)
+            if (fileStream is not null)
             {
-                this.client?.Dispose();
+#if NET5_0_OR_GREATER
+                await fileStream.DisposeAsync().ConfigureAwait(false);
+#else
+                fileStream.Dispose();
+#endif
             }
         }
-
-        private HttpClient CreateHttpClient() => factory?.CreateClient() ?? new HttpClient();
     }
 }
